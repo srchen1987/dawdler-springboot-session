@@ -173,7 +173,7 @@ public class RedisSessionStore implements SessionStore {
 				pipeline.publish(RedisMessageOperator.CHANNEL_ATTRIBUTE_CHANGE_RELOAD,
 						id + "$" + session.getSessionSign());
 			}
-			Response<Long> exist = pipeline.expire(id, session.getMaxInactiveInterval() - 5);
+			Response<Long> exist = pipeline.expire(id, session.getMaxInactiveInterval() - 5l);
 			pipeline.close();
 			if (exist.get() == 0)
 				session.invalidate();

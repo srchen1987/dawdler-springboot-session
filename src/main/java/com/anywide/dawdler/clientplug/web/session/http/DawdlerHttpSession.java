@@ -17,7 +17,6 @@
 package com.anywide.dawdler.clientplug.web.session.http;
 
 import java.util.Enumeration;
-import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
@@ -42,7 +41,7 @@ public class DawdlerHttpSession implements HttpSession {
 	public final static String CREATION_TIME_KEY = "creationTime";
 	public final static String LAST_ACCESSED_TIME_KEY = "lastAccessedTime";
 	public static ThreadLocal<Boolean> flushImmediately = new ThreadLocal<>();
-	private final Map<String, Object> attributesAddNew = new HashMap<>();
+	private final Map<String, Object> attributesAddNew = new ConcurrentHashMap<>();
 	private final SessionOperator sessionOperator;
 	private final MessageOperator messageOperator;
 	private final List<String> attributesRemoveNewKeys = new CopyOnWriteArrayList<>();
