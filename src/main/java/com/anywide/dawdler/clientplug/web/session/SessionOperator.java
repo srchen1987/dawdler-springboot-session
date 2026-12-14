@@ -43,7 +43,6 @@ public class SessionOperator {
 	private static final Logger logger = LoggerFactory.getLogger(SessionOperator.class);
 	private final AbstractDistributedSessionManager abstractDistributedSessionManager;
 	private final ServletContext servletContext;
-	private final Map<String, Object> sessionKey_lock = new ConcurrentHashMap<>();
 	private final SessionStore sessionStore;
 	private final Serializer serializer;
 	private final MessageOperator messageOperator;
@@ -83,25 +82,30 @@ public class SessionOperator {
 	}
 
 	public DawdlerHttpSession operationSession(String sessionKey, int maxInactiveInterval) throws Exception {
-		DawdlerHttpSession session = abstractDistributedSessionManager.getSession(sessionKey);
-		if (session == null) {
-			Object sessionLock = sessionKey_lock.computeIfAbsent(sessionKey, lock -> new Object());
-			try {
-				synchronized (sessionLock) {
-					session = abstractDistributedSessionManager.getSession(sessionKey);
-					if (session == null) {
-						Map<byte[], byte[]> data = sessionStore.getAttributes(sessionKey);
-						if (!data.isEmpty()) {
-							session = createLocalSession(sessionKey, maxInactiveInterval, false);
-							reloadAttributes(data, session, serializer);
-							addSession(session);
-						}
-					}
-				}
-			} finally {
-				sessionKey_lock.remove(sessionKey);
+		try {
+			return abstractDistributedSessionManager.getOrLoadSession(sessionKey,
+					key -> loadSessionFromStore(key, maxInactiveInterval));
+		} catch (RuntimeException e) {
+			Throwable cause = e.getCause() != null ? e.getCause() : e;
+			if (cause instanceof Exception) {
+				throw (Exception) cause;
 			}
+			throw e;
 		}
+	}
+
+	private DawdlerHttpSession loadSessionFromStore(String sessionKey, int maxInactiveInterval) {
+		Map<byte[], byte[]> data;
+		try {
+			data = sessionStore.getAttributes(sessionKey);
+		} catch (Exception e) {
+			throw new IllegalStateException("load session from store failed, sessionKey: " + sessionKey, e);
+		}
+		if (data.isEmpty()) {
+			return null;
+		}
+		DawdlerHttpSession session = createLocalSession(sessionKey, maxInactiveInterval, false);
+		reloadAttributes(data, session, serializer);
 		return session;
 	}
 
@@ -113,14 +117,6 @@ public class SessionOperator {
 		return session;
 	}
 
-	public void getAttribute(String sessionKey, String attribute) {
-		try {
-			sessionStore.getAttribute(sessionKey, attribute);
-		} catch (Exception e) {
-			logger.error("", e);
-		}
-	}
-	
 	public void addSession(DawdlerHttpSession session) {
 		abstractDistributedSessionManager.addSession(session.getId(), session);
 	}

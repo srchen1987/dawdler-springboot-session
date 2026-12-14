@@ -17,12 +17,11 @@
 package com.anywide.dawdler.clientplug.web.session;
 
 import java.util.concurrent.TimeUnit;
-
-import org.checkerframework.checker.nullness.qual.NonNull;
+import java.util.function.Function;
 
 import com.anywide.dawdler.clientplug.web.session.http.DawdlerHttpSession;
+import com.github.benmanes.caffeine.cache.Cache;
 import com.github.benmanes.caffeine.cache.Caffeine;
-import com.github.benmanes.caffeine.cache.LoadingCache;
 
 /**
  * @author jackson.song
@@ -34,24 +33,25 @@ import com.github.benmanes.caffeine.cache.LoadingCache;
  */
 public class DistributedCaffeineSessionManager extends AbstractDistributedSessionManager {
 	private final int maxInactiveInterval;
-	LoadingCache<String, DawdlerHttpSession> sessions;
+	Cache<String, DawdlerHttpSession> sessions;
 
 	public DistributedCaffeineSessionManager(int maxInactiveInterval, int maxSize) {
 		this.maxInactiveInterval = maxInactiveInterval;
 		sessions = Caffeine.newBuilder().maximumSize(maxSize).expireAfterAccess(maxInactiveInterval, TimeUnit.SECONDS)
-				.build(this::createExpensiveGraph);
+				.build();
 	}
 
 	public DawdlerHttpSession getSession(String sessionKey) {
 		return sessions.getIfPresent(sessionKey);
 	}
 
-	public int getMaxInactiveInterval() {
-		return maxInactiveInterval;
+	@Override
+	public DawdlerHttpSession getOrLoadSession(String sessionKey, Function<String, DawdlerHttpSession> loader) {
+		return sessions.get(sessionKey, loader::apply);
 	}
 
-	private DawdlerHttpSession createExpensiveGraph(@NonNull String key) {
-		return null;
+	public int getMaxInactiveInterval() {
+		return maxInactiveInterval;
 	}
 
 	@Override
@@ -61,10 +61,9 @@ public class DistributedCaffeineSessionManager extends AbstractDistributedSessio
 
 	@Override
 	public void removeSession(String sessionKey) {
-		DawdlerHttpSession session = sessions.get(sessionKey);
+		DawdlerHttpSession session = sessions.asMap().remove(sessionKey);
 		if (session != null) {
 			session.clear();
-			sessions.invalidate(sessionKey);
 		}
 	}
 

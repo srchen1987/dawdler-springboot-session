@@ -54,6 +54,8 @@ public class RedisMessageOperator implements MessageOperator {
 	public String CHANNEL_EXPIRED = "__keyevent@database__:expired";
 	public String CHANNEL_DEL = "__keyevent@database__:del";
 	public Pool<Jedis> jedisPool;
+	private volatile boolean running = true;
+	private volatile Jedis subscribedJedis;
 
 	public RedisMessageOperator(Serializer serializer, SessionStore sessionStore,
 			AbstractDistributedSessionManager abstractDistributedSessionManager, Pool<Jedis> jedisPool) {
@@ -68,43 +70,74 @@ public class RedisMessageOperator implements MessageOperator {
 	// config set notify-keyspace-events gxE
 	private static void config(Jedis jedis) {
 		String parameter = "notify-keyspace-events";
-		String gxE = "gxE";
+		String required = "gxE";
 		Map<String, String> configSet = jedis.configGet(parameter);
-		if (configSet != null && !gxE.equals(configSet.get(parameter))) {
-//          jedis.configSet(parameter, "Ex"); //过期事件
-//        	jedis.configSet(parameter, "AKE"); //全部事件 包括 hset 等
-			jedis.configSet(parameter, gxE);// 过期与删除
+		String current = configSet == null ? null : configSet.get(parameter);
+		if (current != null && current.indexOf('A') >= 0) {
+			return;// A 表示全部事件,无需调整
+		}
+		StringBuilder merged = new StringBuilder(current == null ? "" : current);
+		for (char c : required.toCharArray()) {
+			if (merged.indexOf(String.valueOf(c)) < 0) {
+				merged.append(c);
+			}
+		}
+		if (current == null || !merged.toString().equals(current)) {
+			jedis.configSet(parameter, merged.toString());// 过期与删除,保留原有其他事件位
 		}
 	}
 
 	@Override
 	public void listenExpireAndDelAndChange() {
 		Thread thread = new Thread(() -> {
-			while (true) {
+			while (running) {
 				Jedis jedis = null;
 				try {
 					jedis = jedisPool.getResource();
 					config(jedis);
 					CHANNEL_EXPIRED = CHANNEL_EXPIRED.replace("database", jedis.getDB() + "");
 					CHANNEL_DEL = CHANNEL_DEL.replace("database", jedis.getDB() + "");
+					subscribedJedis = jedis;
 					subscribe(jedis);
 				} catch (Exception e) {
-					logger.error("", e);
-					if (jedis != null)
+					if (running) {
+						logger.error("redis session subscribe broken, will retry", e);
+					}
+				} finally {
+					subscribedJedis = null;
+					if (jedis != null) {
 						try {
 							jedis.close();
 						} catch (Exception e1) {
 						}
+					}
+				}
+				if (running) {
 					try {
 						Thread.sleep(1000);
 					} catch (InterruptedException e1) {
+						Thread.currentThread().interrupt();
+						break;
 					}
 					abstractDistributedSessionManager.invalidateAll();
 				}
 			}
 		});
 		thread.setDaemon(true);
+		thread.setName("dawdler-session-subscriber");
 		thread.start();
+	}
+
+	@Override
+	public void stop() {
+		running = false;
+		Jedis jedis = subscribedJedis;
+		if (jedis != null) {
+			try {
+				jedis.close();// 断开阻塞中的subscribe,使监听线程退出
+			} catch (Exception e) {
+			}
+		}
 	}
 
 	private void subscribe(Jedis jedis) {
@@ -116,9 +149,10 @@ public class RedisMessageOperator implements MessageOperator {
 	public void sendMessageToDel(String sessionKey, String attributeName) {
 		Jedis jedis = jedisPool.getResource();
 		try {
+			String key = RedisSessionStore.SESSIONKEY_PREFIX + sessionKey;
 			Pipeline pipeline = jedis.pipelined();
-			pipeline.hdel(sessionKey, attributeName);
-			pipeline.publish(CHANNEL_ATTRIBUTE_CHANGE_DEL, sessionKey + "$" + attributeName);
+			pipeline.hdel(key, attributeName);
+			pipeline.publish(CHANNEL_ATTRIBUTE_CHANGE_DEL, key + "$" + attributeName);
 			pipeline.close();
 		} catch (Exception e) {
 			logger.error("", e);
@@ -132,9 +166,10 @@ public class RedisMessageOperator implements MessageOperator {
 	public void sendMessageToSet(String sessionKey, String attributeName, Object attributeValue) {
 		Jedis jedis = jedisPool.getResource();
 		try {
+			String key = RedisSessionStore.SESSIONKEY_PREFIX + sessionKey;
 			Pipeline pipeline = jedis.pipelined();
-			pipeline.hset(sessionKey.getBytes(), attributeName.getBytes(), serializer.serialize(attributeValue));
-			pipeline.publish(CHANNEL_ATTRIBUTE_CHANGE, sessionKey + "$" + attributeName);
+			pipeline.hset(key.getBytes(), attributeName.getBytes(), serializer.serialize(attributeValue));
+			pipeline.publish(CHANNEL_ATTRIBUTE_CHANGE, key + "$" + attributeName);
 			pipeline.close();
 		} catch (Exception e) {
 			logger.error("", e);
@@ -164,7 +199,7 @@ public class RedisMessageOperator implements MessageOperator {
 						try {
 							byte[] valueByte = sessionStore.getAttribute(sessionKey, attribute);
 							if (valueByte != null) {
-								session.setAttributeFromNotify(sessionKey, serializer.deserialize(valueByte));
+								session.setAttributeFromNotify(attribute, serializer.deserialize(valueByte));
 							}
 						} catch (Exception e) {
 							logger.error("", e);
@@ -181,7 +216,6 @@ public class RedisMessageOperator implements MessageOperator {
 					if (CHANNEL_ATTRIBUTE_CHANGE_RELOAD.equals(channel)) {
 						if (session.getSessionSign().equals(datas[1]))
 							return;
-						session.clear();
 						try {
 							SessionOperator.reloadAttributes(sessionStore.getAttributes(session.getId()), session,
 									serializer);

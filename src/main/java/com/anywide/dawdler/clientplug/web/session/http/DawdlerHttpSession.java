@@ -17,7 +17,6 @@
 package com.anywide.dawdler.clientplug.web.session.http;
 
 import java.util.Enumeration;
-import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
@@ -41,19 +40,19 @@ public class DawdlerHttpSession implements HttpSession {
 	public final static String CREATION_TIME_KEY = "creationTime";
 	public final static String LAST_ACCESSED_TIME_KEY = "lastAccessedTime";
 	public static ThreadLocal<Boolean> flushImmediately = new ThreadLocal<>();
-	private final Map<String, Object> attributesAddNew = new HashMap<>();
+	private final Map<String, Object> attributesAddNew = new ConcurrentHashMap<>();
 	private final SessionOperator sessionOperator;
 	private final MessageOperator messageOperator;
 	private final List<String> attributesRemoveNewKeys = new CopyOnWriteArrayList<>();
 	private final String sessionKey;
 	private final ServletContext servletContext;
 	protected volatile boolean isNew;
-	private long creationTime;
-	private long lastAccessedTime;
-	private long lastFlushTime;
+	private volatile long creationTime;
+	private volatile long lastAccessedTime;
 	private int maxInactiveInterval = 1800;
-	private ConcurrentHashMap<String, Object> attributes = new ConcurrentHashMap<>();
-	private volatile boolean isValid = false;
+	private volatile ConcurrentHashMap<String, Object> attributes = new ConcurrentHashMap<>();
+	private volatile boolean invalidated = false;
+	private volatile boolean persisted = false;
 	private boolean expiredEvent;// 是否是过期事件，还有一种情况是主动销毁,调用 invalidate，或直接触发通知(如删除sessionkey 在redis中)
 	private String sessionSign;// 区分不同客户端的标识
 
@@ -86,8 +85,19 @@ public class DawdlerHttpSession implements HttpSession {
 		flushImmediately.remove();
 	}
 
-	public boolean isValid() {
-		return isValid;
+	/**
+	 * 是否已失效(invalidate或收到redis的过期/删除通知),注意与Servlet的isValid语义相反,失效后不可再访问属性
+	 */
+	public boolean isInvalidated() {
+		return invalidated;
+	}
+
+	public boolean isPersisted() {
+		return persisted;
+	}
+
+	public void setPersisted(boolean persisted) {
+		this.persisted = persisted;
 	}
 
 	public Map<String, Object> getAttributesAddNew() {
@@ -125,14 +135,6 @@ public class DawdlerHttpSession implements HttpSession {
 		this.lastAccessedTime = lastAccessedTime;
 	}
 
-	public long getLastFlushTime() {
-		return lastFlushTime;
-	}
-
-	public void setLastFlushTime(long lastFlushTime) {
-		this.lastFlushTime = lastFlushTime;
-	}
-
 	@Override
 	public ServletContext getServletContext() {
 		return servletContext;
@@ -151,17 +153,20 @@ public class DawdlerHttpSession implements HttpSession {
 
 	@Override
 	public Object getAttribute(String name) {
+		checkInvalidated();
 		return attributes.get(name);
 	}
 
 	@Override
 	public Enumeration<String> getAttributeNames() {
+		checkInvalidated();
 		return attributes.keys();
 	}
 
 
 	@Override
 	public void setAttribute(String name, Object value) {
+		checkInvalidated();
 		if (value == null) {
 			removeAttribute(name);
 			return;
@@ -188,6 +193,7 @@ public class DawdlerHttpSession implements HttpSession {
 
 	@Override
 	public void removeAttribute(String name) {
+		checkInvalidated();
 		attributes.remove(name);
 		attributesAddNew.remove(name);
 		if (isFlushImmediately()) {
@@ -203,15 +209,21 @@ public class DawdlerHttpSession implements HttpSession {
 		attributesAddNew.remove(name);
 	}
 
+	private void checkInvalidated() {
+		if (invalidated) {
+			throw new IllegalStateException("session [" + sessionKey + "] has already been invalidated");
+		}
+	}
+
 	@Override
 	public void invalidate() {
-		this.isValid = true;
+		this.invalidated = true;
 		clear();
 		sessionOperator.removeSession(sessionKey);
 	}
 
 	public void innerInvalidate() {
-		this.isValid = true;
+		this.invalidated = true;
 		clear();
 	}
 

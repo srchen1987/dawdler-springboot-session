@@ -32,4 +32,11 @@ public interface MessageOperator {
 
 	void listenExpireAndDelAndChange();
 
+	/**
+	 * 停止监听,释放监听线程持有的连接
+	 */
+	default void stop() {
+
+	}
+
 }

@@ -25,7 +25,6 @@ import java.util.Properties;
 
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
-import org.springframework.core.annotation.Order;
 
 import com.anywide.dawdler.clientplug.web.session.base.SessionIdGeneratorBase;
 import com.anywide.dawdler.clientplug.web.session.base.StandardSessionIdGenerator;
@@ -47,7 +46,6 @@ import jakarta.servlet.ServletContext;
 import jakarta.servlet.ServletException;
 import jakarta.servlet.ServletRequest;
 import jakarta.servlet.ServletResponse;
-import jakarta.servlet.annotation.WebFilter;
 import jakarta.servlet.http.Cookie;
 import jakarta.servlet.http.HttpServletRequest;
 import jakarta.servlet.http.HttpServletResponse;
@@ -219,23 +217,37 @@ public class DawdlerSessionFilter implements Filter {
 			httpRequest = new HttpServletRequestWrapper(httpRequest, httpResponse);
 			chain.doFilter(httpRequest, httpResponse);
 		} finally {
-			DawdlerHttpSession session = (DawdlerHttpSession) httpRequest.getSession(false);
+			HttpServletRequestWrapper wrapper = (HttpServletRequestWrapper) httpRequest;
+			DawdlerHttpSession session = (DawdlerHttpSession) wrapper.getSession(false);
 			if (session != null) {
-				try {
-					sessionStore.saveSession(session);
-				} catch (Exception e) {
-					logger.error("", e);
+				if (!session.isInvalidated()) {
+					try {
+						sessionStore.saveSession(session);
+					} catch (Exception e) {
+						logger.error("save session failed, sessionKey: {}", session.getId(), e);
+					}
 				}
 				session.finish();
-				if (session.isValid()) {
-					Cookie cookie = new Cookie(cookieName, null);
-					cookie.setMaxAge(0);
-					cookie.setPath("/");
-					httpResponse.addCookie(cookie);
+				if (session.isInvalidated()) {
+					removeCookie(httpResponse);
 				}
+			} else if (wrapper.getInvalidatedSession() != null) {
+				// session在本请求中被失效且未创建新session,清除客户端cookie
+				removeCookie(httpResponse);
 			}
 		}
 
+	}
+
+	private void removeCookie(HttpServletResponse httpResponse) {
+		Cookie cookie = new Cookie(cookieName, null);
+		cookie.setMaxAge(0);
+		cookie.setPath(path);
+		if (domain != null && domain.trim().length() > 0) {
+			cookie.setDomain(domain);
+		}
+		cookie.setHttpOnly(true);
+		httpResponse.addCookie(cookie);
 	}
 
 	public String getCookieValue(Cookie[] cookies, String cookiename) {
@@ -255,6 +267,13 @@ public class DawdlerSessionFilter implements Filter {
 
 	@Override
 	public void destroy() {
+		if (messageOperator != null) {
+			try {
+				messageOperator.stop();
+			} catch (Exception e) {
+				logger.error("stop message operator failed", e);
+			}
+		}
 		if (abstractDistributedSessionManager != null) {
 			abstractDistributedSessionManager.close();
 		}
@@ -268,11 +287,16 @@ public class DawdlerSessionFilter implements Filter {
 		private final HttpServletResponse response;
 		private final HttpServletRequest request;
 		private DawdlerHttpSession session;
+		private DawdlerHttpSession invalidatedSession;
 
 		public HttpServletRequestWrapper(HttpServletRequest request, HttpServletResponse response) {
 			super(request);
 			this.response = response;
 			this.request = request;
+		}
+
+		public DawdlerHttpSession getInvalidatedSession() {
+			return invalidatedSession;
 		}
 
 		@Override
@@ -298,19 +322,13 @@ public class DawdlerSessionFilter implements Filter {
 						logger.error("", e);
 					}
 				}
-
-				if (sessionKey != null) {
-					try {
-						session = sessionOperator.operationSession(sessionKey, maxInactiveInterval);
-					} catch (Exception e) {
-						logger.error("", e);
-					}
-				}
 			} else {
 				session.setNew(false);
 			}
-			if (session != null && session.isValid()) {
+			if (session != null && session.isInvalidated()) {
 				abstractDistributedSessionManager.removeSession(session.getId());
+				invalidatedSession = session;
+				this.session = null;
 			}
 			if (session == null && create) {
 				String sessionKey = sessionIdGenerator.generateSessionId();

@@ -17,6 +17,8 @@
 package com.anywide.dawdler.clientplug.web.session;
 
 
+import java.util.function.Function;
+
 import com.anywide.dawdler.clientplug.web.session.http.DawdlerHttpSession;
 
 import jakarta.servlet.http.HttpSessionListener;
@@ -42,6 +44,24 @@ public abstract class AbstractDistributedSessionManager {
 	}
 
 	public abstract DawdlerHttpSession getSession(String sessionKey);
+
+	/**
+	 * 原子地获取或加载session,同一个sessionKey的loader在并发下保证只会被一个线程执行,
+	 * 其余线程阻塞等待并得到同一个结果,loader返回null表示session不存在,不会缓存
+	 * @param sessionKey session的key
+	 * @param loader 从持久化存储加载session的函数
+	 * @return 已存在的session或新加载的session,不存在时返回null
+	 */
+	public DawdlerHttpSession getOrLoadSession(String sessionKey, Function<String, DawdlerHttpSession> loader) {
+		DawdlerHttpSession session = getSession(sessionKey);
+		if (session == null) {
+			session = loader.apply(sessionKey);
+			if (session != null) {
+				addSession(sessionKey, session);
+			}
+		}
+		return session;
+	}
 
 	public abstract void close();
 
